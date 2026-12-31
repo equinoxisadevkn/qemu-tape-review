@@ -91,7 +91,9 @@ struct SCSITapeState {
      */
     uint64_t lobj;
 
-    /* Block length used for fixed-mode transfers ("block-size"). */
+    /* Power-on block length configured by the "block-size" property. */
+    uint32_t default_block_size;
+    /* Block length currently used for fixed-mode transfers. */
     uint32_t block_size;
     /* Report EOM at every end of data ("eom-at-eod"). */
     bool eom_at_eod;
@@ -1817,6 +1819,22 @@ static SCSIRequest *scsi_tape_new_request(SCSIDevice *d, uint32_t tag,
     return scsi_req_alloc(&scsi_tape_reqops, d, tag, lun, hba_private);
 }
 
+/*
+ * Power-on mode parameters: configured block length; REW set; EOD
+ * defined 001, EEG and SEW set; DCLZ selected with compression (DCE)
+ * off; buffered mode.
+ */
+static void scsi_tape_reset_mode(SCSITapeState *s)
+{
+    s->block_size = s->default_block_size;
+    s->qdev.blocksize = s->block_size;
+    s->dev_cfg_flags = 0x01;
+    s->dev_cfg_eod_flags = 0x38;
+    s->dev_cfg_sel_comp = 0x01;
+    s->compression = false;
+    s->buffered_mode = true;
+}
+
 static void scsi_tape_realize(SCSIDevice *dev, Error **errp)
 {
     SCSITapeState *s = SCSI_TAPE(dev);
@@ -1856,7 +1874,6 @@ static void scsi_tape_realize(SCSIDevice *dev, Error **errp)
     }
 
     s->qdev.type = TYPE_TAPE;
-    s->qdev.blocksize = s->block_size;
     scsi_tape_rewind(s);
     s->loaded = blk_is_inserted(s->qdev.conf.blk);
     if (s->loaded) {
@@ -1864,16 +1881,7 @@ static void scsi_tape_realize(SCSIDevice *dev, Error **errp)
     }
     s->removal_prevented = false;
     s->unload_hold = false;
-
-    /*
-     * Power-on mode parameters: REW set; EOD defined 001, EEG and SEW
-     * set; DCLZ selected but compression (DCE) off; buffered mode.
-     */
-    s->dev_cfg_flags = 0x01;
-    s->dev_cfg_eod_flags = 0x38;
-    s->dev_cfg_sel_comp = 0x01;
-    s->compression = false;
-    s->buffered_mode = true;
+    scsi_tape_reset_mode(s);
 
     s->post_load_bh = aio_bh_new_guarded(qemu_get_aio_context(),
                                          scsi_tape_post_load_bh, s,
@@ -1897,10 +1905,11 @@ static void scsi_tape_unrealize(SCSIDevice *dev)
 
 /*
  * Reset (including a SCSI bus reset from the HBA): a loaded tape goes
- * back to BOP, the prevent state is cleared and the next command gets
- * UNIT ATTENTION, SCSI BUS RESET OCCURRED.  A tape that an UNLOAD kept
- * in the drive is ready again as well; SCSI-2 names only a load or a
- * new volume for that, so this goes beyond the standard.
+ * back to BOP, mode parameters return to their power-on defaults, the
+ * prevent state is cleared and the next command gets UNIT ATTENTION,
+ * SCSI BUS RESET OCCURRED.  A tape that an UNLOAD kept in the drive is
+ * ready again as well; SCSI-2 names only a load or a new volume for
+ * that, so this goes beyond the standard.
  */
 static void scsi_tape_reset(DeviceState *dev)
 {
@@ -1910,6 +1919,7 @@ static void scsi_tape_reset(DeviceState *dev)
     if (s->loaded) {
         scsi_tape_rewind(s);
     }
+    scsi_tape_reset_mode(s);
     s->removal_prevented = false;
     s->unload_hold = false;
 }
@@ -2040,7 +2050,7 @@ static const VMStateDescription vmstate_scsi_tape = {
 
 static const Property scsi_tape_properties[] = {
     DEFINE_PROP_DRIVE("drive", SCSITapeState, qdev.conf.blk),
-    DEFINE_PROP_UINT32("block-size", SCSITapeState, block_size,
+    DEFINE_PROP_UINT32("block-size", SCSITapeState, default_block_size,
                        SCSI_TAPE_DEFAULT_BLOCK_SIZE),
     DEFINE_PROP_STRING("vendor", SCSITapeState, vendor),
     DEFINE_PROP_STRING("product", SCSITapeState, product),
